@@ -1,26 +1,61 @@
-import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
+import {
+  detectFormat,
+  getTargetFormat,
+  resolveTransport,
+} from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { AntigravityInlineDataError } from "../translator/errors.js";
-import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
+import {
+  applyThinking,
+  extractThinking,
+  stripThinkingSuffix,
+} from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
-import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
+import {
+  normalizeClaudePassthrough,
+  anchorClaudeCache,
+} from "../translator/formats/claude.js";
 import { createStreamController } from "../utils/streamHandler.js";
 import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { createRequestLogger } from "../utils/requestLogger.js";
-import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
+import {
+  getModelTargetFormat,
+  getModelSupportedFormats,
+  getModelStrip,
+  getModelUpstreamId,
+  getModelType,
+  PROVIDER_ID_TO_ALIAS,
+} from "../config/providerModels.js";
 import { PROVIDERS } from "../config/providers.js";
-import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
+import {
+  createErrorResult,
+  parseUpstreamError,
+  formatProviderError,
+} from "../utils/error.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { HTTP_STATUS, TOKEN_SAVER_HEADER } from "../config/runtimeConfig.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
-import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
+import {
+  trackPendingRequest,
+  appendRequestLog,
+  saveRequestDetail,
+} from "@/lib/usageDb.js";
 import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
-import { buildRequestDetail, extractRequestConfig } from "./chatCore/requestDetail.js";
+import {
+  buildRequestDetail,
+  extractRequestConfig,
+} from "./chatCore/requestDetail.js";
 import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
-import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
-import { detectClientTool, isNativePassthrough } from "../utils/clientDetector.js";
+import {
+  handleStreamingResponse,
+  buildOnStreamComplete,
+} from "./chatCore/streamingHandler.js";
+import {
+  detectClientTool,
+  isNativePassthrough,
+} from "../utils/clientDetector.js";
 import { dedupeTools } from "../utils/toolDeduper.js";
 import { takeRenamedToolNames } from "../utils/opencodeFingerprint.js";
 import { injectCaveman } from "../rtk/caveman.js";
@@ -28,12 +63,20 @@ import { injectPonytail } from "../rtk/ponytail.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
 import { applyReaAllow } from "../translator/concerns/systemPrompt.js";
 import { compressMessages, formatRtkLog } from "../rtk/index.js";
-import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadroomPhantomSavings } from "../rtk/headroom.js";
+import {
+  compressWithHeadroom,
+  formatHeadroomLog,
+  formatHeadroomSizeLog,
+  isHeadroomPhantomSavings,
+} from "../rtk/headroom.js";
 import { compressWithPxpipe } from "../rtk/pxpipe.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { stripUnsupportedModalities } from "../translator/concerns/modality.js";
 import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
-import { defaultClaudeToolType, shouldDefaultClaudeToolType } from "../translator/concerns/toolCall.js";
+import {
+  defaultClaudeToolType,
+  shouldDefaultClaudeToolType,
+} from "../translator/concerns/toolCall.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 
 /**
@@ -63,23 +106,71 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
+export async function handleChatCore({
+  body,
+  modelInfo,
+  credentials,
+  log,
+  onCredentialsRefreshed,
+  onRequestSuccess,
+  onDisconnect,
+  clientRawRequest,
+  connectionId,
+  userAgent,
+  apiKey,
+  ccFilterNaming,
+  rtkEnabled,
+  headroomEnabled,
+  headroomUrl,
+  headroomCompressUserMessages,
+  headroomTimeoutMs,
+  cavemanEnabled,
+  cavemanLevel,
+  ponytailEnabled,
+  ponytailLevel,
+  customPromptEnabled,
+  customPrompt,
+  customPromptPairs,
+  reaAllowEnabled,
+  pxpipeEnabled,
+  pxpipeMinChars,
+  pxpipeTimeoutMs,
+  pxpipeTransform,
+  onPxpipeEvent,
+  sourceFormatOverride,
+  providerThinking,
+  providerOverrides,
+}) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
     try {
-      return resolveSessionId({ headers: clientRawRequest?.headers, body, connectionId, scope: provider });
+      return resolveSessionId({
+        headers: clientRawRequest?.headers,
+        body,
+        connectionId,
+        scope: provider,
+      });
     } catch {
       return connectionId || "";
     }
   })();
-  const reqTag = log?.tagForSession ? log.tagForSession(sessionSeed) : (log?.nextTag ? log.nextTag() : "");
+  const reqTag = log?.tagForSession
+    ? log.tagForSession(sessionSeed)
+    : log?.nextTag
+      ? log.nextTag()
+      : "";
 
   const sourceFormat = sourceFormatOverride || detectFormat(body);
 
   // Check for bypass patterns (warmup, skip, cc naming)
-  const bypassResponse = handleBypassRequest(body, model, userAgent, ccFilterNaming);
+  const bypassResponse = handleBypassRequest(
+    body,
+    model,
+    userAgent,
+    ccFilterNaming,
+  );
   if (bypassResponse) return bypassResponse;
 
   const alias = PROVIDER_ID_TO_ALIAS[provider] || provider;
@@ -101,16 +192,22 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Spark: supportedFormats ["openai-responses"]) requested by an OpenAI client is
   // translated to the Responses body (`input`) yet POSTed to the default Chat
   // Completions URL, and upstream rejects it: "unknown parameter `input`".
-  const modelTargetTransport = modelTargetFormat ? resolveTransport(provider, modelTargetFormat) : null;
-  const useTransport = (!modelSupportedFormats || modelSupportedFormats.includes(sourceFormat))
-    ? runtimeTransport
-    : modelTargetTransport;
+  const modelTargetTransport = modelTargetFormat
+    ? resolveTransport(provider, modelTargetFormat)
+    : null;
+  const useTransport =
+    !modelSupportedFormats || modelSupportedFormats.includes(sourceFormat)
+      ? runtimeTransport
+      : modelTargetTransport;
   // A source-format-matched endpoint keeps the request lossless. Prefer it
   // over a model-level targetFormat, which is only the fallback for clients
   // whose wire format has no supported transport (for example MiniMax-M3:
   // OpenAI clients should stay on /chat/completions; other clients can fall
   // back to its declared Claude target).
-  const targetFormat = useTransport?.format || modelTargetFormat || getTargetFormat(provider, credentials);
+  const targetFormat =
+    useTransport?.format ||
+    modelTargetFormat ||
+    getTargetFormat(provider, credentials);
   if (useTransport && credentials) credentials.runtimeTransport = useTransport;
   const stripList = getModelStrip(alias, model);
 
@@ -131,26 +228,36 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const upstreamModel = getModelUpstreamId(alias, model, body);
 
   // Per-request opt-out: client can bypass all token savers via header
-  const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
+  const tokenSaverEnabled =
+    clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
 
   // Cursor's translator rewrites tool_result into user text, so RTK must run on
   // the source body before translation. Every other pair translates the tool
   // shapes 1:1 — keep the post-translate pass there so those providers are
   // untouched (and a retry never re-compresses an already-compressed body).
-  const preTranslateRtk = provider === "cursor"
-    ? compressMessages(body, tokenSaverEnabled && rtkEnabled)
-    : null;
+  const preTranslateRtk =
+    provider === "cursor"
+      ? compressMessages(body, tokenSaverEnabled && rtkEnabled)
+      : null;
   const preTranslateRtkLine = formatRtkLog(preTranslateRtk);
   if (preTranslateRtkLine) console.log(preTranslateRtkLine);
 
-  const clientRequestedStreaming = body.stream === true || sourceFormat === FORMATS.ANTIGRAVITY || sourceFormat === FORMATS.GEMINI || sourceFormat === FORMATS.GEMINI_CLI;
+  const clientRequestedStreaming =
+    body.stream === true ||
+    sourceFormat === FORMATS.ANTIGRAVITY ||
+    sourceFormat === FORMATS.GEMINI ||
+    sourceFormat === FORMATS.GEMINI_CLI;
   const providerRequiresStreaming = PROVIDERS[provider]?.forceStream === true;
-  let stream = providerRequiresStreaming ? true : (body.stream !== false);
+  let stream = providerRequiresStreaming ? true : body.stream !== false;
 
   // Image generation models require non-streaming (Google v1internal:generateContent)
   const modelType = getModelType(alias, model);
-  const isImageGenModel = modelType === "imageGen" || /image|imagen|image-generation/i.test(model);
-  if (isImageGenModel && (provider === "antigravity" || provider === "gemini-cli")) {
+  const isImageGenModel =
+    modelType === "imageGen" || /image|imagen|image-generation/i.test(model);
+  if (
+    isImageGenModel &&
+    (provider === "antigravity" || provider === "gemini-cli")
+  ) {
     stream = false;
   }
 
@@ -165,14 +272,31 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const acceptHeader = clientRawRequest?.headers?.accept || "";
   const clientPrefersJson = acceptHeader.includes("application/json");
   const clientPrefersSSE = acceptHeader.includes("text/event-stream");
-  if (clientPrefersJson && !clientPrefersSSE && body.stream !== true && !providerRequiresStreaming) {
+  if (
+    clientPrefersJson &&
+    !clientPrefersSSE &&
+    body.stream !== true &&
+    !providerRequiresStreaming
+  ) {
     stream = false;
   }
 
-  const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model);
-  if (clientRawRequest) reqLogger.logClientRawRequest(clientRawRequest.endpoint, clientRawRequest.body, clientRawRequest.headers);
+  const reqLogger = await createRequestLogger(
+    sourceFormat,
+    targetFormat,
+    model,
+  );
+  if (clientRawRequest)
+    reqLogger.logClientRawRequest(
+      clientRawRequest.endpoint,
+      clientRawRequest.body,
+      clientRawRequest.headers,
+    );
   reqLogger.logRawRequest(body);
-  log?.debug?.("FORMAT", `${sourceFormat} → ${targetFormat} | stream=${stream}`);
+  log?.debug?.(
+    "FORMAT",
+    `${sourceFormat} → ${targetFormat} | stream=${stream}`,
+  );
 
   // Native passthrough: CLI tool and provider are the same ecosystem
   // Skip all translation/normalization — only model and Bearer are swapped
@@ -186,20 +310,34 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (!passthrough) {
     const caps = getCapabilitiesForModel(provider, model);
     if (stripUnsupportedModalities(body, sourceFormat, caps)) {
-      log?.debug?.("MODALITY", `stripped unsupported media for ${provider}/${model}`);
+      log?.debug?.(
+        "MODALITY",
+        `stripped unsupported media for ${provider}/${model}`,
+      );
     }
     // Convert remote image URLs to base64 for targets that can't fetch URLs.
     try {
-      const n = await prefetchRemoteImages(body, sourceFormat, targetFormat, { signal: undefined });
-      if (n > 0) log?.debug?.("MODALITY", `prefetched ${n} remote image(s) for ${targetFormat}`);
-    } catch (e) { log?.warn?.("MODALITY", `image prefetch failed: ${e.message}`); }
+      const n = await prefetchRemoteImages(body, sourceFormat, targetFormat, {
+        signal: undefined,
+      });
+      if (n > 0)
+        log?.debug?.(
+          "MODALITY",
+          `prefetched ${n} remote image(s) for ${targetFormat}`,
+        );
+    } catch (e) {
+      log?.warn?.("MODALITY", `image prefetch failed: ${e.message}`);
+    }
   }
 
   let translatedBody;
   let toolNameMap;
   let customToolNames;
   if (passthrough) {
-    log?.debug?.("PASSTHROUGH", `${clientTool} → ${provider} | native lossless`);
+    log?.debug?.(
+      "PASSTHROUGH",
+      `${clientTool} → ${provider} | native lossless`,
+    );
     translatedBody = { ...body, model: stripThinkingSuffix(upstreamModel) };
     if (provider === "codex") {
       const suffixThinking = {};
@@ -207,24 +345,48 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       if (suffixThinking.reasoning_effort) {
         const reasoning = translatedBody.reasoning;
         translatedBody.reasoning = {
-          ...(reasoning && typeof reasoning === "object" && !Array.isArray(reasoning) ? reasoning : {}),
+          ...(reasoning &&
+          typeof reasoning === "object" &&
+          !Array.isArray(reasoning)
+            ? reasoning
+            : {}),
           effort: suffixThinking.reasoning_effort,
         };
         delete translatedBody.reasoning_effort;
       }
     }
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
-    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider);
+    if (clientTool === "claude")
+      normalizeClaudePassthrough(
+        translatedBody,
+        translatedBody.model,
+        provider,
+      );
   } else {
     try {
-      translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+      translatedBody = translateRequest(
+        sourceFormat,
+        targetFormat,
+        upstreamModel,
+        body,
+        stream,
+        credentials,
+        provider,
+        reqLogger,
+        stripList,
+        connectionId,
+        clientTool,
+      );
     } catch (error) {
-      if (error instanceof AntigravityInlineDataError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
+      if (error instanceof AntigravityInlineDataError)
+        return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message);
       throw error;
     }
     if (!translatedBody) {
-      trackPendingRequest(model, provider, connectionId, false, true);
-      return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
+      return createErrorResult(
+        HTTP_STATUS.BAD_REQUEST,
+        `Failed to translate request for ${sourceFormat} → ${targetFormat}`,
+      );
     }
     toolNameMap = translatedBody._toolNameMap;
     delete translatedBody._toolNameMap;
@@ -237,10 +399,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Tool normalization: MCP-equivalent built-in dedup (Claude clients) + same-name
   // dedup for DeepSeek models (upstream rejects duplicate tool names on all endpoints).
   if (Array.isArray(translatedBody.tools)) {
-    const { tools: deduped, stripped } = dedupeTools(translatedBody.tools, { clientTool, model, messages: translatedBody.messages });
+    const { tools: deduped, stripped } = dedupeTools(translatedBody.tools, {
+      clientTool,
+      model,
+      messages: translatedBody.messages,
+    });
     if (stripped.length > 0) {
       translatedBody.tools = deduped;
-      log?.debug?.("TOOLDEDUP", `stripped ${stripped.length}: ${stripped.slice(0, 3).join(", ")}${stripped.length > 3 ? "..." : ""}`);
+      log?.debug?.(
+        "TOOLDEDUP",
+        `stripped ${stripped.length}: ${stripped.slice(0, 3).join(", ")}${stripped.length > 3 ? "..." : ""}`,
+      );
     }
   }
 
@@ -251,12 +420,26 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Request line: one correlated summary (fmt + thinking + counts + account)
   if (log?.line) {
     const clientModel = clientRawRequest?.body?.model || `${provider}/${model}`;
-    const msgN = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || body.messages?.length || body.input?.length || 0;
+    const msgN =
+      translatedBody.messages?.length ||
+      translatedBody.input?.length ||
+      translatedBody.contents?.length ||
+      body.messages?.length ||
+      body.input?.length ||
+      0;
     const toolN = translatedBody.tools?.length || body.tools?.length || 0;
-    const fmtStr = passthrough ? `FMT: ${sourceFormat} (passthrough)` : `FMT: ${sourceFormat}→${targetFormat}`;
-    const showThinking = provider !== "grok-cli" || supportsGrokCliReasoningEffort(model);
-    const think = showThinking ? log.fmtThink?.(extractThinking(translatedBody)) : null;
-    const acc = credentials?.connectionName || credentials?.connectionId?.slice(0, 8) || "-";
+    const fmtStr = passthrough
+      ? `FMT: ${sourceFormat} (passthrough)`
+      : `FMT: ${sourceFormat}→${targetFormat}`;
+    const showThinking =
+      provider !== "grok-cli" || supportsGrokCliReasoningEffort(model);
+    const think = showThinking
+      ? log.fmtThink?.(extractThinking(translatedBody))
+      : null;
+    const acc =
+      credentials?.connectionName ||
+      credentials?.connectionId?.slice(0, 8) ||
+      "-";
     const parts = [
       `POST ${clientModel} → ${provider}/${model}`,
       fmtStr,
@@ -271,7 +454,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // TTS models don't support tool messages/function calling
   if (getModelType(alias, model) === "tts" && translatedBody.messages) {
-    translatedBody.messages = translatedBody.messages.filter(msg => msg.role !== "tool");
+    translatedBody.messages = translatedBody.messages.filter(
+      (msg) => msg.role !== "tool",
+    );
     delete translatedBody.tools;
   }
 
@@ -281,24 +466,51 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // requireClaudeToolType get the explicit type. Applying it unconditionally breaks
   // Claude-format endpoints that only accept the legacy typeless tool shape — DeepSeek's
   // Anthropic-compatible endpoint 400s with "unknown variant `custom`" (#3905).
-  if (shouldDefaultClaudeToolType(provider, finalFormat, translatedBody.tools, PROVIDERS)) {
+  if (
+    shouldDefaultClaudeToolType(
+      provider,
+      finalFormat,
+      translatedBody.tools,
+      PROVIDERS,
+    )
+  ) {
     translatedBody.tools = defaultClaudeToolType(translatedBody.tools);
   }
 
   // RTK: compress tool_result content. Skipped when already done pre-translate.
-  const rtkStats = preTranslateRtk || compressMessages(translatedBody, tokenSaverEnabled && rtkEnabled);
+  const rtkStats =
+    preTranslateRtk ||
+    compressMessages(translatedBody, tokenSaverEnabled && rtkEnabled);
 
   // Headroom: optional external proxy compression; fail open if proxy is absent.
   const headroomDiagnostics = {};
-  const headroomStats = await compressWithHeadroom(translatedBody, { enabled: tokenSaverEnabled && headroomEnabled, url: headroomUrl, model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages, timeoutMs: headroomTimeoutMs, diagnostics: headroomDiagnostics });
+  const headroomStats = await compressWithHeadroom(translatedBody, {
+    enabled: tokenSaverEnabled && headroomEnabled,
+    url: headroomUrl,
+    model: upstreamModel,
+    format: finalFormat,
+    compressUserMessages: headroomCompressUserMessages,
+    timeoutMs: headroomTimeoutMs,
+    diagnostics: headroomDiagnostics,
+  });
   const headroomLine = formatHeadroomLog(headroomStats);
   const headroomSizeLine = formatHeadroomSizeLog(headroomDiagnostics);
   if (headroomLine) {
-    log?.info?.("HEADROOM", `${headroomLine}${headroomSizeLine ? ` | ${headroomSizeLine}` : ""}`);
+    log?.info?.(
+      "HEADROOM",
+      `${headroomLine}${headroomSizeLine ? ` | ${headroomSizeLine}` : ""}`,
+    );
     if (isHeadroomPhantomSavings(headroomStats, headroomDiagnostics)) {
-      log?.warn?.("HEADROOM", `reported token delta, but messages and outbound JSON shrank <5% | ${formatHeadroomSizeLog(headroomDiagnostics)}`);
+      log?.warn?.(
+        "HEADROOM",
+        `reported token delta, but messages and outbound JSON shrank <5% | ${formatHeadroomSizeLog(headroomDiagnostics)}`,
+      );
     }
-  } else if (tokenSaverEnabled && headroomEnabled) log?.warn?.("HEADROOM", `skipped: ${headroomDiagnostics.reason || "compression unavailable"}${headroomDiagnostics.endpoint ? ` (${headroomDiagnostics.endpoint})` : ""}`);
+  } else if (tokenSaverEnabled && headroomEnabled)
+    log?.warn?.(
+      "HEADROOM",
+      `skipped: ${headroomDiagnostics.reason || "compression unavailable"}${headroomDiagnostics.endpoint ? ` (${headroomDiagnostics.endpoint})` : ""}`,
+    );
 
   // Token-saver flags accumulator for the single "⚙" log line below.
   const xf = [];
@@ -322,22 +534,49 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     xf.push(`PONYTAIL:${ponytailLevel}`);
   }
 
-  // Custom prompt: user-authored instruction, independent of the savers above
-  if (customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
-    xf.push(`CUSTOMPROMPT:${customPrompt.trim().length}c`);
+  // Keep examples out of the original request, session detection and compression.
+  if (customPromptEnabled) {
+    const pairs =
+      body.previous_response_id || body.conversation ? null : customPromptPairs;
+    const originalInput = translatedBody.input;
+    if (injectCustomPrompt(translatedBody, finalFormat, customPrompt, pairs)) {
+      xf.push(
+        `CUSTOMPROMPT:${customPrompt?.trim().length || 0}c${pairs?.length ? `+${pairs.length}pairs` : ""}`,
+      );
+      // Codex derives its cache key from the first assistant turn unless given the original session.
+      if (
+        provider === "codex" &&
+        pairs?.length &&
+        originalInput !== translatedBody.input &&
+        !translatedBody.prompt_cache_key &&
+        sessionSeed &&
+        sessionSeed !== connectionId
+      ) {
+        translatedBody.prompt_cache_key = sessionSeed;
+      }
+    }
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
   let pxpipeSummary = null;
   if (pxpipeEnabled) {
     const pxpipeResult = await compressWithPxpipe(translatedBody, {
-      enabled: true, format: finalFormat, model: upstreamModel,
-      minChars: pxpipeMinChars, timeoutMs: pxpipeTimeoutMs, transform: pxpipeTransform,
+      enabled: true,
+      format: finalFormat,
+      model: upstreamModel,
+      minChars: pxpipeMinChars,
+      timeoutMs: pxpipeTimeoutMs,
+      transform: pxpipeTransform,
     });
     pxpipeSummary = pxpipeResult.summary;
     if (pxpipeResult.body) translatedBody = pxpipeResult.body;
-    if (pxpipeSummary?.applied) xf.push(`PXPIPE:${pxpipeSummary.imageCount}img`);
-    try { onPxpipeEvent?.({ provider, model, ...pxpipeSummary }); } catch { /* stats must not break requests */ }
+    if (pxpipeSummary?.applied)
+      xf.push(`PXPIPE:${pxpipeSummary.imageCount}img`);
+    try {
+      onPxpipeEvent?.({ provider, model, ...pxpipeSummary });
+    } catch {
+      /* stats must not break requests */
+    }
   }
 
   if (xf.length && log?.line) log.line(reqTag, "⚙", xf.join(" · "));
@@ -347,37 +586,61 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (passthrough && clientTool === "claude") anchorClaudeCache(translatedBody);
 
   const executor = getExecutor(provider);
-  trackPendingRequest(model, provider, connectionId, true);
-  appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
+  const pending = trackPendingRequest(model, provider, connectionId, true);
+  const trackDone = () => pending?.finish();
+  appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(
+    () => {},
+  );
 
-  const msgCount = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || translatedBody.request?.contents?.length || 0;
-  log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
+  const msgCount =
+    translatedBody.messages?.length ||
+    translatedBody.input?.length ||
+    translatedBody.contents?.length ||
+    translatedBody.request?.contents?.length ||
+    0;
+  log?.debug?.(
+    "REQUEST",
+    `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`,
+  );
 
   const streamController = createStreamController({
-    onDisconnect: (reason) => {
-      trackPendingRequest(model, provider, connectionId, false);
-      if (onDisconnect) onDisconnect(reason);
-    },
-    onError: () => trackPendingRequest(model, provider, connectionId, false),
-    log, provider, model, reqTag
+    onDisconnect,
+    onFinish: trackDone,
+    onActivity: pending?.touch,
+    log,
+    provider,
+    model,
+    reqTag,
   });
 
   const proxyOptions = {
-    connectionProxyEnabled: credentials?.providerSpecificData?.connectionProxyEnabled === true,
-    connectionProxyUrl: credentials?.providerSpecificData?.connectionProxyUrl || "",
-    connectionNoProxy: credentials?.providerSpecificData?.connectionNoProxy || "",
+    connectionProxyEnabled:
+      credentials?.providerSpecificData?.connectionProxyEnabled === true,
+    connectionProxyUrl:
+      credentials?.providerSpecificData?.connectionProxyUrl || "",
+    connectionNoProxy:
+      credentials?.providerSpecificData?.connectionNoProxy || "",
     vercelRelayUrl: credentials?.providerSpecificData?.vercelRelayUrl || "",
     // Strict pools must never silently fall back to a direct connection —
     // honored on the Cursor AgentService h2 path and in proxyFetch (#4333).
-    proxyPoolId: credentials?.providerSpecificData?.connectionProxyPoolId || null,
+    proxyPoolId:
+      credentials?.providerSpecificData?.connectionProxyPoolId || null,
     strictProxy: credentials?.providerSpecificData?.strictProxy === true,
   };
 
   if (proxyOptions.vercelRelayUrl) {
-    const connectionName = credentials?.connectionName || credentials?.connectionId || "unknown";
-    const poolId = credentials?.providerSpecificData?.connectionProxyPoolId || "none";
-    log?.info?.("PROXY", `${provider.toUpperCase()} | ${model} | conn=${connectionName} | pool=${poolId} | vercel-relay=${proxyOptions.vercelRelayUrl}`);
-  } else if (proxyOptions.connectionProxyEnabled && proxyOptions.connectionProxyUrl) {
+    const connectionName =
+      credentials?.connectionName || credentials?.connectionId || "unknown";
+    const poolId =
+      credentials?.providerSpecificData?.connectionProxyPoolId || "none";
+    log?.info?.(
+      "PROXY",
+      `${provider.toUpperCase()} | ${model} | conn=${connectionName} | pool=${poolId} | vercel-relay=${proxyOptions.vercelRelayUrl}`,
+    );
+  } else if (
+    proxyOptions.connectionProxyEnabled &&
+    proxyOptions.connectionProxyUrl
+  ) {
     let maskedProxyUrl = proxyOptions.connectionProxyUrl;
     try {
       const parsed = new URL(proxyOptions.connectionProxyUrl);
@@ -389,14 +652,23 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       // Keep raw if URL parsing fails
     }
 
-    const poolId = credentials?.providerSpecificData?.connectionProxyPoolId || "none";
-    const connectionName = credentials?.connectionName || credentials?.connectionId || "unknown";
-    log?.info?.("PROXY", `${provider.toUpperCase()} | ${model} | conn=${connectionName} | pool=${poolId} | url=${maskedProxyUrl}`);
+    const poolId =
+      credentials?.providerSpecificData?.connectionProxyPoolId || "none";
+    const connectionName =
+      credentials?.connectionName || credentials?.connectionId || "unknown";
+    log?.info?.(
+      "PROXY",
+      `${provider.toUpperCase()} | ${model} | conn=${connectionName} | pool=${poolId} | url=${maskedProxyUrl}`,
+    );
   }
 
   if (proxyOptions.connectionProxyEnabled && proxyOptions.connectionNoProxy) {
-    const connectionName = credentials?.connectionName || credentials?.connectionId || "unknown";
-    log?.debug?.("PROXY", `${provider.toUpperCase()} | ${model} | conn=${connectionName} | no_proxy=${proxyOptions.connectionNoProxy}`);
+    const connectionName =
+      credentials?.connectionName || credentials?.connectionId || "unknown";
+    log?.debug?.(
+      "PROXY",
+      `${provider.toUpperCase()} | ${model} | conn=${connectionName} | no_proxy=${proxyOptions.connectionNoProxy}`,
+    );
   }
 
   // Execute request
@@ -429,50 +701,89 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
     reqLogger.logTargetRequest(providerUrl, providerHeaders, finalBody);
   } catch (error) {
-    trackPendingRequest(model, provider, connectionId, false, true);
-    appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
-    saveRequestDetail(buildRequestDetail({
-      provider, model, connectionId,
-      latency: { ttft: 0, total: Date.now() - requestStartTime },
-      tokens: { prompt_tokens: 0, completion_tokens: 0 },
-      request: extractRequestConfig(body, stream),
-      providerRequest: translatedBody || null,
-      response: { error: error.message || String(error), status: error.name === "AbortError" ? 499 : 502, thinking: null },
-      pxpipe: pxpipeSummary,
-      status: "error"
-    })).catch(() => { });
+    pending?.finish(true);
+    appendRequestLog({
+      model,
+      provider,
+      connectionId,
+      status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}`,
+    }).catch(() => {});
+    saveRequestDetail(
+      buildRequestDetail({
+        provider,
+        model,
+        connectionId,
+        latency: { ttft: 0, total: Date.now() - requestStartTime },
+        tokens: { prompt_tokens: 0, completion_tokens: 0 },
+        request: extractRequestConfig(body, stream),
+        providerRequest: translatedBody || null,
+        response: {
+          error: error.message || String(error),
+          status: error.name === "AbortError" ? 499 : 502,
+          thinking: null,
+        },
+        pxpipe: pxpipeSummary,
+        status: "error",
+      }),
+    ).catch(() => {});
 
     if (error.name === "AbortError") {
       streamController.handleError(error);
       return createErrorResult(499, "Request aborted");
     }
-    const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
+    const errMsg = formatProviderError(
+      error,
+      provider,
+      model,
+      HTTP_STATUS.BAD_GATEWAY,
+    );
     if (log?.errorLine) {
-      log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms\n    ${errMsg}${error.stack ? `\n    ${error.stack}` : ""}`);
+      log.errorLine(
+        reqTag,
+        "✗",
+        `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms\n    ${errMsg}${error.stack ? `\n    ${error.stack}` : ""}`,
+      );
     }
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)
-  if (!executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+  if (
+    !executor.noAuth &&
+    (providerResponse.status === HTTP_STATUS.UNAUTHORIZED ||
+      providerResponse.status === HTTP_STATUS.FORBIDDEN)
+  ) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
       // refreshWithRetry's 2nd/3rd attempt reuses the already-consumed RT →
       // invalid_grant → auth_failed retryable=false.
-      const newCredentials = await refreshWithRetry(async () => {
-        const result = await executor.refreshCredentials(credentials, log);
-        if (result?.refreshToken && result.refreshToken !== credentials.refreshToken) {
-          if (result.accessToken) credentials.accessToken = result.accessToken;
-          credentials.refreshToken = result.refreshToken;
-        }
-        return result;
-      }, 3, log);
+      const newCredentials = await refreshWithRetry(
+        async () => {
+          const result = await executor.refreshCredentials(credentials, log);
+          if (
+            result?.refreshToken &&
+            result.refreshToken !== credentials.refreshToken
+          ) {
+            if (result.accessToken)
+              credentials.accessToken = result.accessToken;
+            credentials.refreshToken = result.refreshToken;
+          }
+          return result;
+        },
+        3,
+        log,
+      );
       if (newCredentials?.accessToken || newCredentials?.copilotToken) {
-        if (log?.line) log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
+        if (log?.line)
+          log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
         Object.assign(credentials, newCredentials);
         if (onCredentialsRefreshed) {
-          try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
+          try {
+            await onCredentialsRefreshed(newCredentials);
+          } catch (e) {
+            log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`);
+          }
         }
         try {
           const retryResult = await executor.execute({
@@ -493,66 +804,161 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             providerUrl = retryResult.url;
             providerResponseFormat = retryResult.responseFormat || targetFormat;
           }
-        } catch { log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
+        } catch {
+          log?.warn?.(
+            "TOKEN",
+            `${provider.toUpperCase()} | retry after refresh failed`,
+          );
+        }
       } else {
         log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh failed`);
       }
     } catch (e) {
-      log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh threw: ${e.message}`);
+      log?.warn?.(
+        "TOKEN",
+        `${provider.toUpperCase()} | refresh threw: ${e.message}`,
+      );
     }
   }
 
   // Provider returned error
   if (!providerResponse.ok) {
-    trackPendingRequest(model, provider, connectionId, false, true);
-    const { statusCode, message, resetsAtMs, rawBody } = await parseUpstreamError(providerResponse, executor);
-    appendRequestLog({ model, provider, connectionId, status: `FAILED ${statusCode}` }).catch(() => { });
-    saveRequestDetail(buildRequestDetail({
-      provider, model, connectionId,
-      latency: { ttft: 0, total: Date.now() - requestStartTime },
-      tokens: { prompt_tokens: 0, completion_tokens: 0 },
-      request: extractRequestConfig(body, stream),
-      providerRequest: finalBody || translatedBody || null,
-      // Keep the upstream error body for Request Details debugging. The
-      // dashboard redacts this field unless raw payloads are explicitly enabled.
-      providerResponse: rawBody || null,
-      response: { error: message, status: statusCode, thinking: null },
-      pxpipe: pxpipeSummary,
-      status: "error"
-    })).catch(() => { });
+    const { statusCode, message, resetsAtMs } = await parseUpstreamError(
+      providerResponse,
+      executor,
+    ).finally(() => pending?.finish(true));
+    appendRequestLog({
+      model,
+      provider,
+      connectionId,
+      status: `FAILED ${statusCode}`,
+    }).catch(() => {});
+    saveRequestDetail(
+      buildRequestDetail({
+        provider,
+        model,
+        connectionId,
+        latency: { ttft: 0, total: Date.now() - requestStartTime },
+        tokens: { prompt_tokens: 0, completion_tokens: 0 },
+        request: extractRequestConfig(body, stream),
+        providerRequest: finalBody || translatedBody || null,
+        response: { error: message, status: statusCode, thinking: null },
+        pxpipe: pxpipeSummary,
+        status: "error",
+      }),
+    ).catch(() => {});
 
-    const errMsg = formatProviderError(new Error(message), provider, model, statusCode);
+    const errMsg = formatProviderError(
+      new Error(message),
+      provider,
+      model,
+      statusCode,
+    );
     if (log?.errorLine) {
       const urlStr = providerUrl ? `\n    URL: ${providerUrl}` : "";
-      log.errorLine(reqTag, "✗", `ERROR ${statusCode} · ${provider}/${model} · ${Date.now() - requestStartTime}ms${urlStr}\n    ${errMsg}`);
+      log.errorLine(
+        reqTag,
+        "✗",
+        `ERROR ${statusCode} · ${provider}/${model} · ${Date.now() - requestStartTime}ms${urlStr}\n    ${errMsg}`,
+      );
     }
     reqLogger.logError(new Error(message), finalBody || translatedBody);
-    return createErrorResult(statusCode, errMsg, resetsAtMs, upstreamResponseHeaders(providerResponse.headers));
+    return createErrorResult(
+      statusCode,
+      errMsg,
+      resetsAtMs,
+      upstreamResponseHeaders(providerResponse.headers),
+    );
   }
 
-  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log };
-  const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
-  const trackDone = () => trackPendingRequest(model, provider, connectionId, false);
+  const sharedCtx = {
+    provider,
+    model,
+    body,
+    stream,
+    translatedBody,
+    finalBody,
+    requestStartTime,
+    connectionId,
+    apiKey,
+    clientRawRequest,
+    onRequestSuccess,
+    pxpipe: pxpipeSummary,
+    reqTag,
+    log,
+  };
+  const appendLog = (extra) =>
+    appendRequestLog({ model, provider, connectionId, ...extra }).catch(
+      () => {},
+    );
+  pending?.touch();
 
   // Provider forced streaming but client wants JSON. The Responses wire always
   // streams upstream (openaiToOpenAIResponsesRequest pins stream:true), so a
   // non-stream OpenAI/native client behind a Responses upstream must also take
   // this path — handleForcedSSEToJson returns null when the body is not SSE.
-  if (!clientRequestedStreaming && (providerRequiresStreaming || providerResponseFormat === FORMATS.OPENAI_RESPONSES)) {
-    const result = await handleForcedSSEToJson({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, customToolNames, toolNameMap, trackDone, appendLog });
-    if (result) { streamController.handleComplete(); return result; }
+  if (
+    !clientRequestedStreaming &&
+    (providerRequiresStreaming ||
+      providerResponseFormat === FORMATS.OPENAI_RESPONSES)
+  ) {
+    const result = await handleForcedSSEToJson({
+      ...sharedCtx,
+      providerResponse,
+      sourceFormat,
+      targetFormat: providerResponseFormat,
+      customToolNames,
+      toolNameMap,
+      trackDone,
+      appendLog,
+    });
+    if (result) {
+      streamController.handleComplete();
+      return result;
+    }
   }
 
   // True non-streaming response
   if (!stream) {
-    const result = await handleNonStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, reqLogger, toolNameMap, customToolNames, trackDone, appendLog });
+    const result = await handleNonStreamingResponse({
+      ...sharedCtx,
+      providerResponse,
+      sourceFormat,
+      targetFormat: providerResponseFormat,
+      reqLogger,
+      toolNameMap,
+      customToolNames,
+      trackDone,
+      appendLog,
+    });
     streamController.handleComplete();
     return result;
   }
 
   // Streaming response
-  const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
-  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
+  const { onStreamComplete, streamDetailId } = buildOnStreamComplete({
+    ...sharedCtx,
+  });
+  try {
+    return await handleStreamingResponse({
+      ...sharedCtx,
+      providerResponse,
+      sourceFormat,
+      targetFormat: providerResponseFormat,
+      userAgent,
+      reqLogger,
+      toolNameMap,
+      customToolNames,
+      streamController,
+      streamDetailId,
+      credentials,
+      onStreamComplete,
+      onTerminal: trackDone,
+    });
+  } catch (error) {
+    pending?.finish(true);
+    throw error;
+  }
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {
